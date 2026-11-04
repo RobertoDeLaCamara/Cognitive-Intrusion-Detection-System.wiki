@@ -2,7 +2,7 @@
 
 Base URL: `http://localhost:8000`
 
-> Quick table and curl examples. The per-endpoint reference (parameters, bodies, responses, role matrix) is [API Reference](API-Reference); both pages describe the same routes and were checked against `src/api/routers/*.py`.
+> Quick table and curl examples. The per-endpoint reference (parameters, bodies, responses, role matrix) is [API Reference](API-Reference.md); both pages describe the same routes and were checked against `src/api/routers/*.py`.
 
 ## Endpoints
 
@@ -20,6 +20,11 @@ Base URL: `http://localhost:8000`
 | `/api/suppression-rules` | GET / POST | List or create suppression rules (POST requires admin/analyst) |
 | `/api/suppression-rules/{rule_id}` | DELETE | Remove a suppression rule (requires admin) |
 | `/api/adaptive-weights` | GET | Compute adaptive engine weights from feedback |
+| `/api/engines` | GET | Registered engines with `enabled`, configured `weight` and `adaptive_weight` (admin, analyst or viewer when JWT is on) |
+| `/api/assets` | GET | Network asset inventory of LAN hosts: classification, `is_new`, alert count, risk score (filter: `classification` = `server`/`workstation`/`iot`/`unknown`; paging: `limit` 1–500, default 50, `offset`) |
+| `/api/drift-status` | GET | Live-vs-training flow-feature drift: `status` (`ok`, `warming_up`, `no_baseline`, `disabled`), thresholds and the drift report |
+| `/api/feedback-stats` | GET | Counts of analyst feedback labels (`tp`/`fp`/`unknown`) |
+| `/api/feedback-export` | GET | Labelled alerts as a training CSV in the 76-feature schema (`limit` 1–100000, default 10000; requires `analyst` or `admin`) |
 | `/api/baseline/status` | GET | Live collector snapshot, trigger progress, drift score — any valid role when JWT is on |
 | `/api/baseline/windows` | GET | Rolling history of last N trained windows (`limit` 1–20) — any valid role when JWT is on |
 | `/api/dns-log` | GET | DNS query logs (filter: `src_ip`) |
@@ -35,7 +40,7 @@ Base URL: `http://localhost:8000`
 Authentication is required: the API refuses to start unless `API_KEY` or `JWT_SECRET` is set, or `AUTH_DISABLED=true` (lab use only). Two independent mechanisms exist:
 
 - `API_KEY` — static key sent as `X-API-Key`; checked on every HTTP route except `/health`, `/docs`, `/openapi.json`, `/metrics` and `/api/auth/*` (`/ws/alerts` authenticates inside its own handler).
-- `JWT_SECRET` — enables Bearer tokens, but **only the routes that declare a role** are protected (see the role list below); other read routes such as `GET /api/alerts` and `GET /api/stats` stay open unless `API_KEY` is also set.
+- `JWT_SECRET` — enables Bearer tokens with roles on every route except `/health`, `/metrics` and `/api/auth/token` (see the role list below).
 
 ### Get a token
 
@@ -66,8 +71,8 @@ Connections without a token are closed with code 4001, invalid/expired tokens wi
 ### RBAC Roles
 
 - `admin` — everything below plus user management and suppression-rule deletion
-- `analyst` — export alerts, create incidents, create suppression rules, read baseline status
-- `viewer` — read `/api/baseline/*` (the other read routes need no role)
+- `analyst` — everything `viewer` can do, plus acknowledge alerts (`PATCH /api/alerts/{id}`), `POST /api/predict`, export, create incidents and suppression rules
+- `viewer` — read-only: alerts, incidents, stats, suppression rules, adaptive weights, DNS log and `/api/baseline/*`
 
 ## Usage Examples
 

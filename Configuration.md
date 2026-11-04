@@ -43,7 +43,7 @@ Variables marked _reserved_ are defined in `src/config.py` but no runtime code r
 | `WEIGHT_BASELINE` | `0.15` | Unsupervised baseline engine weight |
 | `ATTACK_TYPE_WEIGHTS` | `{}` | JSON: per-attack-type engine weight overrides, keyed by the supervised label; engine keys are `supervised`, `isolation_forest`, `lstm`, `rules`, `baseline` |
 | `CALIBRATION_TEMPERATURE` | `1.0` | Platt scaling temperature (>1 softer, <1 sharper) |
-| `CRITICAL_RULES` | `payload:sql_injection,payload:command_injection,payload:log4j,payload:shellshock,payload:xss,payload:path_traversal,malicious_ja3` | Comma-separated rules that force score 1.0 / alert regardless of the blend |
+| `CRITICAL_RULES` | `payload:sql_injection,payload:command_injection,payload:log4j,payload:shellshock,payload:xss,payload:path_traversal,malicious_ja3,syn_scan` | Comma-separated rules that force score 1.0 / alert regardless of the blend |
 | `FT_TEMPERATURE` | `2.0` | FT-Transformer logit temperature; `1.0` disables |
 
 ## Rules Engine Thresholds
@@ -131,7 +131,11 @@ Variables marked _reserved_ are defined in `src/config.py` but no runtime code r
 | `ADAPTIVE_WEIGHTS_ENABLED` | `false` | Enable adaptive engine weight computation |
 | `ADAPTIVE_MIN_SAMPLES` | `100` | Min acknowledged alerts before adapting weights |
 | `WEBHOOK_URLS` | _(empty)_ | Comma-separated webhook/Slack notification URLs |
-| `NOTIFY_MIN_SEVERITY` | `high` | Minimum severity to trigger webhook notification |
+| `NOTIFY_MIN_SEVERITY` | `high` | Minimum severity to trigger webhook, Telegram and ntfy notifications |
+| `NTFY_URL` | _(empty)_ | Base URL of an ntfy server (e.g. `http://192.168.1.189:2586`); empty disables the ntfy channel |
+| `NTFY_TOPIC` | `cnds` | ntfy topic alerts are published to |
+| `NTFY_USER` / `NTFY_PASSWORD` | _(empty)_ | Basic auth for ntfy (a write-only user is enough); ignored when `NTFY_TOKEN` is set |
+| `NTFY_TOKEN` | _(empty)_ | ntfy access token, sent as a Bearer token; takes precedence over user/password |
 | `TELEGRAM_BOT_TOKEN` | _(empty)_ | Telegram bot token; empty disables |
 | `TELEGRAM_CHAT_ID` | _(empty)_ | Telegram chat/group ID |
 | `DNS_LOGGING_ENABLED` | `false` | Enable DNS query logging from captured traffic |
@@ -152,7 +156,7 @@ Variables marked _reserved_ are defined in `src/config.py` but no runtime code r
 | `GUARDIAN_MIN_SEVERITY` | `critical` | Minimum alert severity that triggers an auto-block |
 | `GUARDIAN_POLL_INTERVAL_SECS` | `15` | How often the guardian polls the alerts table |
 | `GUARDIAN_BLOCK_MINUTES` | `30` | How long an auto-block lasts before automatic rollback |
-| `GUARDIAN_WHITELIST` | `192.168.1.1,192.168.1.62` | Comma-separated IPs/CIDRs the guardian never blocks — **never a broad LAN CIDR**, see [Deployment](Deployment) |
+| `GUARDIAN_WHITELIST` | `192.168.1.1,192.168.1.62` | Comma-separated IPs/CIDRs the guardian never blocks — **never a broad LAN CIDR**, see [Deployment](Deployment.md) |
 | `GUARDIAN_CIRCUIT_MAX_ACTIONS` | `5` | Max auto-blocks within the circuit-breaker window before pausing |
 | `GUARDIAN_CIRCUIT_WINDOW_SECS` | `600` | Circuit-breaker window (seconds) |
 | `ADGUARD_URL` | `http://192.168.1.62:8001` | AdGuard Home base URL (the current enforcement backend) |
@@ -164,8 +168,8 @@ Variables marked _reserved_ are defined in `src/config.py` but no runtime code r
 | Variable | Default | Description |
 |---|---|---|
 | `ABUSEIPDB_URL` | _(empty)_ | AbuseIPDB blacklist URL; empty disables the IP feed |
-| `ABUSEIPDB_API_KEY` | _(empty)_ | AbuseIPDB API key |
-| `MALICIOUS_JA3_URL` | _(empty)_ | URL of a known-bad JA3 hash list (one per line) |
+| `ABUSEIPDB_API_KEY` | _(empty)_ | AbuseIPDB API key. **Required** for the IP feed: without it the feed is skipped with one warning (the API answers 401) |
+| `MALICIOUS_JA3_URL` | _(empty)_ | URL of a known-bad JA3 hash list (one hash per line, or CSV with the hash first; `.env.example` uses the abuse.ch SSLBL CSV, a static list last updated in 2021) |
 | `MISP_URL`, `MISP_API_KEY` | _(empty)_ | MISP instance and key |
 | `THREAT_INTEL_REFRESH_MINUTES` | `60` | Refresh interval |
 
@@ -173,9 +177,18 @@ Variables marked _reserved_ are defined in `src/config.py` but no runtime code r
 
 ## Unsupervised Baseline
 
+The four `BASELINE_MIN_*` variables are the trigger thresholds; all four must hold at once. The defaults suit a large network. A home LAN with about ten talkers never reaches 20 distinct source IPs, so lower them, for example `BASELINE_MIN_VECTORS=5000`, `BASELINE_MIN_SRC_IPS=5`, `BASELINE_MIN_ELAPSED_SECS=900`, `BASELINE_MIN_PORT_ENTROPY=1.5`.
+
 | Variable | Default | Description |
 |---|---|---|
 | `BASELINE_COLLECTION_ENABLED` | `true` | Collect host vectors and train baseline models (read by `main.py`) |
+| `BASELINE_MIN_VECTORS` | `50000` | Training trigger: minimum feature vectors in the window |
+| `BASELINE_MIN_SRC_IPS` | `20` | Training trigger: minimum distinct source IPs |
+| `BASELINE_MIN_ELAPSED_SECS` | `1800` | Training trigger: minimum seconds since the window started |
+| `BASELINE_MIN_PORT_ENTROPY` | `2.5` | Training trigger: minimum destination-port Shannon entropy (bits) |
+| `BASELINE_THRESHOLD_MAX_RATIO` | `3.0` | Stability gate: a trained window is not promoted when its LSTM threshold is more than this factor above/below the median of the last accepted windows (`0` disables) |
+| `BASELINE_THRESHOLD_REF_WINDOWS` | `5` | Stability gate: how many accepted thresholds the median is taken over (in-process, reset on restart) |
+| `BASELINE_MAX_CONSECUTIVE_REJECTS` | `3` | Stability gate: after this many rejections in a row the new level is accepted as a regime change |
 | `BASELINE_DRIFT_WARN` | `0.30` | Drift score for the `warning` verdict |
 | `BASELINE_DRIFT_CRIT` | `0.60` | Drift score for the `critical` verdict |
 
@@ -204,3 +217,13 @@ Variables marked _reserved_ are defined in `src/config.py` but no runtime code r
 |---|---|---|
 | `POSTGRES_PASSWORD` | `docker-compose.yml` | Required; compose refuses to start without it |
 | `CNDS_API_URL` | `dashboard/app.py` | API base URL for the dashboard (default `http://localhost:8000`) |
+
+## Input Drift (supervised model)
+
+| Variable | Default | Description |
+|---|---|---|
+| `DRIFT_ENABLED` | `true` | Track live-vs-training flow-feature drift (`GET /api/drift-status`) |
+| `DRIFT_WINDOW_FLOWS` | `5000` | Flows per tumbling window |
+| `DRIFT_MIN_FLOWS` | `200` | Flows needed before a partial window is reported |
+| `DRIFT_FEATURE_Z` | `1.0` | Per-feature shift, in training standard deviations, that counts as drifted |
+| `DRIFT_WARN_FRACTION`, `DRIFT_CRIT_FRACTION` | `0.10`, `0.25` | Share of drifted features that gives the `warning` / `critical` verdict |

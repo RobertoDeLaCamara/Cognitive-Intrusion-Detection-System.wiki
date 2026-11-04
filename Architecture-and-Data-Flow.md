@@ -177,4 +177,4 @@ guardian_expiry_loop()  (same interval)
     └─ PENDING rows past expires_at → MitigationBackend.unblock() → status=EXPIRED
 ```
 
-Off by default (`GUARDIAN_ENABLED=false`). Never hooks into the capture pipeline above — it only reads the `alerts` table. See [Configuration](Configuration) for env vars and [Deployment](Deployment) for the setup/safety checklist (especially: never put a broad LAN CIDR in `GUARDIAN_WHITELIST`).
+Off by default (`GUARDIAN_ENABLED=false`). Never hooks into the capture pipeline above — it only reads the `alerts` table. See [Configuration](Configuration.md) for env vars and [Deployment](Deployment.md) for the setup/safety checklist (especially: never put a broad LAN CIDR in `GUARDIAN_WHITELIST`).

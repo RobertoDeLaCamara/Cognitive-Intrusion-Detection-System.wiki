@@ -2,7 +2,7 @@
 
 FastAPI application at `src/api/main.py`. Default port: **8000**. Interactive docs: `/docs` (Swagger) and `/openapi.json`.
 
-> This page and [REST API](REST-API) cover the same endpoints. This one is the per-endpoint reference (parameters, bodies, responses); REST API is the quick table plus curl examples. Both were checked against `src/api/routers/*.py`.
+> This page and [REST API](REST-API.md) cover the same endpoints. This one is the per-endpoint reference (parameters, bodies, responses); REST API is the quick table plus curl examples. Both were checked against `src/api/routers/*.py`.
 
 ## Authentication
 
@@ -11,21 +11,25 @@ At least one mechanism must be configured: the API refuses to start with neither
 | Mechanism | Env Var | Header / Param | Scope |
 |-----------|---------|----------------|-------|
 | API key (legacy) | `API_KEY` | `X-API-Key: <key>` | Every HTTP route except `/health`, `/docs`, `/openapi.json`, `/metrics`, `/api/auth/*` (`/ws/alerts` authenticates inside its own handler) |
-| JWT | `JWT_SECRET` | `Authorization: Bearer <token>` | Only routes that declare a role (table below), plus the `/ws/alerts` `?token=` |
+| JWT | `JWT_SECRET` | `Authorization: Bearer <token>` | Every route except `/health`, `/metrics` and `/api/auth/token` (role table below), plus the `/ws/alerts` `?token=` |
 
 ### JWT roles
 
-Tokens carry a `role` claim: `admin`, `analyst` or `viewer`. A route with `require_role(...)` returns 401 when the token is missing/invalid and 403 when the role is not allowed. Routes without a role check are **not** protected by JWT alone.
+Tokens carry a `role` claim: `admin`, `analyst` or `viewer`. A route with `require_role(...)` returns 401 when the token is missing/invalid and 403 when the role is not allowed. Every API route except `/health`, `/metrics` and `/api/auth/token` declares a role, so a valid token is always required.
 
 | Route | Roles allowed (when `JWT_SECRET` is set) |
 |---|---|
-| `GET /api/alerts/export` | admin, analyst |
-| `POST /api/incidents` | admin, analyst |
+| `GET /api/alerts/export`, `GET /api/feedback-export` | admin, analyst |
+| `POST /api/incidents`, `PATCH /api/incidents/{id}` | admin, analyst |
 | `POST /api/suppression-rules` | admin, analyst |
 | `DELETE /api/suppression-rules/{rule_id}` | admin |
 | `GET /api/baseline/status`, `GET /api/baseline/windows` | admin, analyst, viewer |
 | `POST`/`GET /api/auth/users`, `DELETE /api/auth/users/{user_id}` | admin |
-| `GET /api/alerts`, `GET /api/alerts/{id}`, `PATCH /api/alerts/{id}`, `GET /api/alerts/trends`, `GET /api/incidents`, `GET /api/stats`, `GET /api/suppression-rules`, `GET /api/adaptive-weights`, `GET /api/dns-log`, `POST /api/predict` | none (open) |
+| `GET /api/alerts`, `GET /api/alerts/{id}`, `GET /api/alerts/trends`, `GET /api/incidents`, `GET /api/stats`, `GET /api/suppression-rules`, `GET /api/adaptive-weights`, `GET /api/dns-log`, `GET /api/engines`, `GET /api/drift-status`, `GET /api/feedback-stats`, `GET /api/assets` | admin, analyst, viewer |
+
+
+
+| `PATCH /api/alerts/{id}`, `POST /api/predict` | admin, analyst |
 
 There is no bootstrap user: the first `admin` has to be inserted directly into the `users` table (password hashed with bcrypt), because `POST /api/auth/users` itself needs an admin token once `JWT_SECRET` is set.
 
@@ -122,8 +126,8 @@ Behaviour worth knowing:
 
 - Addresses in `IP_ALLOWLIST` return score 0 with no engines; addresses in `IP_BLOCKLIST` return score 1.0, `severity: "critical"`, `attack_type: "Blocklisted"` (no alert row is written for either).
 - The score is multiplied by `CONFIDENCE_DECAY_FACTOR` per repeat from the same IP inside `CONFIDENCE_DECAY_WINDOW`.
-- A repeat `(src_ip, attack_type)` inside `DEDUP_WINDOW_SECS` returns `alert_id: null`; so does a match against a suppression rule.
-- A persisted alert is broadcast on `/ws/alerts`, correlated into incidents and sent to webhook/Telegram if its severity meets `NOTIFY_MIN_SEVERITY`.
+- A repeat `(src_ip, attack_type)` inside `DEDUP_WINDOW_SECS` returns `alert_id: null`; so does a match against a suppression rule, in which case the alert is not stored and the response carries `suppressed: true` and `suppression_reason` (`rule #<id>: <reason>`).
+- A persisted alert is broadcast on `/ws/alerts`, correlated into incidents and sent to webhook/Telegram/ntfy if its severity meets `NOTIFY_MIN_SEVERITY`.
 - This path does not run the baseline engine or the threat-intel check; the live-capture pipeline does.
 
 ---
@@ -209,6 +213,14 @@ Create an incident (201; `admin`/`analyst` when JWT is on).
 {"title": "DDoS campaign", "description": "...", "severity": "critical", "assigned_to": "analyst@example.com"}
 ```
 
+### `PATCH /api/incidents/{id}`
+
+Update `status`, `notes` and/or `assigned_to` (`admin`/`analyst` when JWT is on). Status only moves forward through `open` → `investigating` → `resolved` → `closed` (steps may be skipped); a backward move returns 409 and an unknown id 404. `resolved_at` is set automatically the first time the status reaches `resolved` or `closed`.
+
+```json
+{"status": "resolved", "notes": "Blocked at the firewall"}
+```
+
 Incidents are also created automatically by correlation when one source IP reaches `CORRELATION_THRESHOLD` alerts inside `CORRELATION_WINDOW_SECS` (title `Correlated attack from <ip>`); this happens on the `/api/predict` path.
 
 ---
@@ -221,11 +233,12 @@ Rules that have not expired yet.
 
 ### `POST /api/suppression-rules`
 
-Create a rule (201; `admin`/`analyst`). All match fields are optional; `duration_minutes` defaults to 120 (1–10080, i.e. at most 7 days). The server computes `expires_at`; clients do not send it.
+Create a rule (201; `admin`/`analyst`). All match fields are optional but at least one is required: `src_ip`, `dst_ip`, `dst_port` (1-65535), `attack_type`, `min_severity`. `duration_minutes` defaults to 120 (1–10080, i.e. at most 7 days); a *narrow* rule (`src_ip` or `dst_ip` together with `dst_port`) may last up to 525600 minutes (365 days). The server computes `expires_at`; clients do not send it.
 
 ```json
 {
   "src_ip": "192.168.1.20",
+  "dst_port": null,
   "attack_type": null,
   "min_severity": null,
   "reason": "Scheduled vulnerability scan",
@@ -237,7 +250,7 @@ Create a rule (201; `admin`/`analyst`). All match fields are optional; `duration
 
 204 on success (`admin`), 404 if unknown. Expired rules are purged by a background task every 5 minutes.
 
-Suppression is applied on the `/api/predict` path only.
+Suppression is applied on the `/api/predict` path and to alerts written by the detector (a suppressed detector alert is not stored; the detector logs it at INFO level with the id of the rule). Adding `dst_port` needs the Alembic revision `a8b9c0d1e2f3`, which the API applies at startup: recreate `api` before the detector.
 
 ---
 
@@ -246,6 +259,26 @@ Suppression is applied on the `/api/predict` path only.
 ### `GET /api/adaptive-weights`
 
 Returns `{"status": "ok", "weights": {...}}` or `{"status": "insufficient_data", "weights": null}`. Requires `ADAPTIVE_WEIGHTS_ENABLED=true` and at least `ADAPTIVE_MIN_SAMPLES` (default 100) acknowledged alerts. The weights cover supervised / isolation_forest / lstm / rules only and are informational: nothing applies them automatically.
+
+### `GET /api/engines`
+
+Registered detection engines: `{"engines": [{"name", "enabled", "class", "weight", "adaptive_weight"}, ...]}` for `supervised`, `isolation_forest`, `lstm`, `baseline` and `rules`. `enabled` is the engine's `is_available` (rules is always true), `weight` the configured ensemble weight before redistribution, and `adaptive_weight` the value from `/api/adaptive-weights` (null until there are enough acknowledged alerts).
+
+### `GET /api/drift-status`
+
+Input drift of the supervised model: for each of the 76 flow features, the live mean (tumbling windows of `DRIFT_WINDOW_FLOWS`, default 5000 flows) against the training mean kept in the FT-Transformer scaler, measured in training standard deviations (`shift_std`). A feature is `drifted` at `shift_std >= DRIFT_FEATURE_Z` (default 1.0); the verdict is `warning` at `DRIFT_WARN_FRACTION` (10%) of drifted features and `critical` at `DRIFT_CRIT_FRACTION` (25%). Response: `status` (`ok`, `warming_up`, `no_baseline`, `disabled`), `verdict`, `drifted_features`, `drifted_fraction`, `flows_in_window`, `thresholds` and `features[]` (`name`, `train_mean`, `live_mean`, `shift_std`, `drifted`). When a window closes with a worse verdict, a notice goes out on the webhook/Telegram channels. It reads the capture pipeline's in-process state, so, like `/api/baseline/status`, it is populated only when the API and detector run in one process (`main.py --api`); there is no baseline with the RF fallback.
+
+### Analyst feedback
+
+`PATCH /api/alerts/{id}` accepts `label`: `tp`, `fp` or `unknown`. Labels feed `GET /api/adaptive-weights` (an `fp` label counts like a "false positive" note) and the training export.
+
+`GET /api/feedback-stats` returns `tp_count`, `fp_count`, `unknown_count`, `exportable_rows` (labeled tp/fp alerts that kept their 76 flow features), `next_retrain_threshold` (`FEEDBACK_RETRAIN_THRESHOLD`, default 500 labeled alerts) and `retrain_ready`.
+
+`GET /api/feedback-export` (admin/analyst) returns a CSV: the 76 flow features in `FlowExtractor` order, `label` (1 = tp, 0 = fp), `attack_type` and `alert_id`. Alerts created before this change have no stored features and are skipped. Retraining itself is manual: feed the CSV to your training script.
+
+### `GET /api/assets`
+
+LAN asset inventory built from completed flows (private addresses only). Query: `classification` (`server`, `workstation`, `iot`, `unknown`), `limit` (default 50, max 500), `offset`. Response: `{"total": N, "assets": [{"ip", "classification", "first_seen", "last_seen", "is_new", "alert_count", "risk_score", "flows_out", "flows_in"}]}`, newest `last_seen` first. `is_new` is true when the host was first seen in the last 24 h. `risk_score` (0–100) sums alert severities (low 1, medium 3, high 7, critical 15). Classification is a heuristic over traffic direction, peers and ports and stays `unknown` below 10 flows. Alerts also carry `src_asset_type` with the source host's classification (null when the host is not in the inventory). Counters are kept in memory and merged into `host_profiles` every `ASSET_FLUSH_SECS` (60), so profiles survive restarts; `ASSET_INVENTORY_ENABLED=false` turns it off.
 
 ---
 

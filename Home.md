@@ -35,12 +35,12 @@ uvicorn src.api.main:app --port 8000   # API only
 
 ## Wiki Pages
 
-1. [Getting Started](Getting-Started), [Configuration](Configuration), [Deployment](Deployment)
-2. [Architecture](Architecture) and [Architecture and Data Flow](Architecture-and-Data-Flow)
-3. [Detection Engines](Detection-Engines), [Ensemble Scoring](Ensemble-Scoring), [Feature Extraction](Feature-Extraction), [ML Pipeline](ML-Pipeline)
-4. [API Reference](API-Reference) and [REST API](REST-API)
-5. [Alert Enrichment](Alert-Enrichment), [Enrichment and SIEM Integration](Enrichment-and-SIEM), [SIEM Integration](SIEM-Integration), [MITRE ATT&CK Mapping](MITRE-ATT&CK-Mapping)
-6. [Development Guide](Development-Guide), [Testing](Testing), [CI/CD Pipeline](CI-CD-Pipeline), [Contributing](Contributing), [Changelog](Changelog)
+1. [Getting Started](Getting-Started.md), [Configuration](Configuration.md), [Deployment](Deployment.md)
+2. [Architecture](Architecture.md) and [Architecture and Data Flow](Architecture-and-Data-Flow.md)
+3. [Detection Engines](Detection-Engines.md), [Ensemble Scoring](Ensemble-Scoring.md), [Feature Extraction](Feature-Extraction.md), [ML Pipeline](ML-Pipeline.md)
+4. [API Reference](API-Reference.md) and [REST API](REST-API.md)
+5. [Alert Enrichment](Alert-Enrichment.md), [Enrichment and SIEM Integration](Enrichment-and-SIEM.md), [SIEM Integration](SIEM-Integration.md), [MITRE ATT&CK Mapping](MITRE-ATT&CK-Mapping.md)
+6. [Development Guide](Development-Guide.md), [Testing](Testing.md), [CI/CD Pipeline](CI-CD-Pipeline.md), [Contributing](Contributing.md), [Changelog](Changelog.md)
 
 ## Key Layout
 
@@ -67,6 +67,6 @@ models/                          weights gitignored (bundled: rf_lite_model.jobl
 - SQLite does not support concurrent writers — use `DATABASE_URL=postgresql+asyncpg://...` in production.
 - Live capture requires `root` or `CAP_NET_RAW`.
 - Engine weights (all five, including `WEIGHT_BASELINE`) must sum to 1.0 ± 0.01; validation fails at import if misconfigured.
-- The API refuses to start without `API_KEY`, `JWT_SECRET` or `AUTH_DISABLED=true`. `JWT_SECRET` protects only the routes that declare a role; see [API Reference](API-Reference#authentication).
+- The API refuses to start without `API_KEY`, `JWT_SECRET` or `AUTH_DISABLED=true`. `JWT_SECRET` enforces roles on every route except `/health`, `/metrics` and `/api/auth/token`; see [API Reference](API-Reference.md#authentication).
 - Trusted-outbound filtering skips detection for configured device→domain pairs entirely (DNS reverse lookup, 1h TTL cache).
 - The optional Guardian module (`src/guardian/`, `GUARDIAN_ENABLED=false` by default) can auto-block critical alerts — but never put a broad LAN CIDR in `GUARDIAN_WHITELIST`, since that's exactly the range the detector monitors and would silently disable every auto-block.

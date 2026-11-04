@@ -64,7 +64,7 @@ Maps `attack_type` (from the supervised engine) and `triggered_rules` (from rule
 | rule=malicious_ja3 | T1071, T1573 | Application Layer Protocol, Encrypted Channel |
 | rule=payload:sql_injection | T1190 | Exploit Public-Facing Application |
 
-Full tables: [MITRE ATT&CK Mapping](MITRE-ATT&CK-Mapping). Stored as JSON array: `[{"id": "T1498", "name": "Network Denial of Service", "tactic": "Impact"}]`
+Full tables: [MITRE ATT&CK Mapping](MITRE-ATT&CK-Mapping.md). Stored as JSON array: `[{"id": "T1498", "name": "Network Denial of Service", "tactic": "Impact"}]`
 
 ---
 
@@ -149,7 +149,7 @@ There is no separate Slack variable: a Slack incoming-webhook URL goes in `WEBHO
 
 Minimum severity filter: `NOTIFY_MIN_SEVERITY` (default: `high`). Alerts below this level are not dispatched.
 
-The optional Guardian module (`src/guardian/`) extends the Telegram channel with an inline **Confirm**/**Undo** keyboard on every auto-block it creates, and receives button presses via `getUpdates` long-polling (not a webhook). See [Architecture and Data Flow](Architecture-and-Data-Flow#guardian-auto-response-optional) and [Deployment](Deployment#guardian-auto-response-optional).
+The optional Guardian module (`src/guardian/`) extends the Telegram channel with an inline **Confirm**/**Undo** keyboard on every auto-block it creates, and receives button presses via `getUpdates` long-polling (not a webhook). See [Architecture and Data Flow](Architecture-and-Data-Flow.md#guardian-auto-response-optional) and [Deployment](Deployment.md#guardian-auto-response-optional).
 
 ---
 
@@ -194,7 +194,7 @@ index = security
 sourcetype = cnds:alert
 ```
 
-`WEBHOOK_URLS` posts an unauthenticated JSON summary (see [SIEM Integration](SIEM-Integration) for the limits: no `Authorization` header, no HEC `event` wrapper), so a direct push to HEC needs a relay. `savedsearches.conf` includes pre-built searches.
+`WEBHOOK_URLS` posts an unauthenticated JSON summary (see [SIEM Integration](SIEM-Integration.md) for the limits: no `Authorization` header, no HEC `event` wrapper), so a direct push to HEC needs a relay. `savedsearches.conf` includes pre-built searches.
 
 ### Elastic / OpenSearch
 
