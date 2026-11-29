@@ -17,7 +17,7 @@ the live detector, then compares the verdicts with ground truth:
 
 Not covered:
 
-- **Threat-intel** boosts, per-`(src_ip, attack_type)` dedup and suppression rules are not simulated.
+- **Threat-intel** boosts, per-`(src_ip, attack_type, triggered rules)` dedup and suppression rules are not simulated.
 - The **baseline engine** is used when `MLFLOW_TRACKING_URI` points at the MLflow that holds the live-trained
   model; without it the scorer redistributes its weight and scores are not comparable with a deployment that has it.
 - Only the engines whose model files are present are used; the report lists them. The
@@ -43,6 +43,24 @@ python scripts/pcap_replay.py capture.pcap --attacks attacks.csv \
     --output results.json --report report.md
 ```
 
+### Per-flow export and the Hopfield novelty threshold
+
+`--flows-csv flows.csv` writes one row per scored flow: file, 5-tuple, start time, true label,
+ensemble score and decision, predicted type, each engine's score, the rules that fired
+(`;`-separated) and the Hopfield novelty score (empty when the FT-Transformer or its prototypes are
+not loaded). `--flows-features` adds the 76 flow features as `f_<name>` columns, for training or
+offline analysis. The JSON output never includes the features.
+
+When flows carry a novelty score, the report gets a **Hopfield novelty (shadow mode)** section:
+per true label, the median score and the share of flows at or above the deployed threshold and at
+or above a threshold suggested from the capture's own benign flows (their 99th percentile). Use it
+to calibrate `threshold` in `she_prototypes.npz` to your network, from several captures rather than
+one. On the synthetic suite the novelty score does not separate the scripted attacks from benign
+traffic (they resemble classes the model was trained on), which is one reason it stays in shadow mode.
+
+cnds-red-team produces the `--attacks` file for its own campaigns: `cnds-red-team attacks
+--campaign-id <id> -o attacks.csv`.
+
 ## 1. Synthetic suite (coverage smoke test)
 
 ```bash
@@ -62,19 +80,24 @@ Result on a fresh checkout (rules + RF-lite, threshold 0.55; 389 benign flows):
 | sql_injection | 1 | 1 | `payload:sql_injection` |
 | xss | 1 | 1 | `payload:xss` |
 | syn_flood | 1 | 1 | `syn_scan` |
-| port_scan | 200 | 0 | none |
-| ssh_bruteforce | 40 | 0 | none |
+| port_scan | 200 | 200 | `port_scan` |
+| ssh_bruteforce | 40 | 40 | `brute_force` |
 | dns_burst | 300 | 0 | none |
 
 False-positive rate on the benign background: 0 of 389. Reading the table:
 
-- The signature-based classes (payload patterns, `syn_scan`) are caught because those rules are in
-  `CRITICAL_RULES`.
-- **Behavioural attacks are not caught by the rules alone.** A port scan is 200 two-packet flows,
-  each unremarkable by itself; SSH brute force and a DNS burst have no rule. Catching them
+- The rule-based classes (payload patterns, `syn_scan`, `port_scan`, `brute_force`) are caught because those rules are in
+  `CRITICAL_RULES`. `port_scan` (issue #87) is the host-level rule: it counts distinct destination ports per
+  source and target across flows. It also tags a flow that starts within `HOST_SCAN_WINDOW_SECS` after a scan
+  from the same source to the same target (the `syn_flood` row of the report lists it too). Before it existed,
+  the same replay detected 0 of 200 scan flows. `brute_force` (issue #88) works the same way for repeated
+  connections from one source to one service port (SSH here): 40 of 40 login flows, none of the benign ones
+  (clients that open many connections to :443 are not watched).
+- **Behavioural attacks are not caught by the rules alone.** A DNS burst had no rule (issue #89) until `dns_burst`, which this synthetic suite has not been re-run with yet (on cnds-red-team campaign 8aee8327 it tagged 3 of 3 burst flows and no benign flow); a port scan and an SSH brute force
+  used to be in this group, since each is many short flows, none unremarkable by itself. Catching them
   depends on the host-level engines (Isolation Forest, LSTM, baseline), which this replay
   does not run on a fresh checkout. Run it again with `models/` populated before drawing conclusions.
-- **Full production engines (measured on the Raspberry Pi deployment).** Replaying the same suite in the
+- **Full production engines (measured on the Raspberry Pi deployment, before the `port_scan` and `brute_force` rules).** Replaying the same suite in the
   detector image on the Pi (models mounted read-only, the deployment's own `.env`, threshold 0.65, baseline
   model v28 loaded from MLflow) gives: sql_injection, xss and syn_flood detected; **port_scan (200 flows),
   ssh_bruteforce (40) and dns_burst (300) not detected**; 0 of 389 benign flows flagged. The per-engine
@@ -85,9 +108,11 @@ False-positive rate on the benign background: 0 of 389. Reading the table:
   Caveat: the baseline was trained on the Pi's real network, so the synthetic benign hosts are unfamiliar to
   it (0.83 on average) and its separation here is small; the suite cannot tell a missing capability from an
   out-of-distribution test set. Use a capture from the deployment's own LAN for the false-positive side.
-- `syn_flood` is detected in the replay but, as of this writing, not by the live detector on the
-  Raspberry Pi 5 deployment (see "Known limitations" in the README). Detection logic is therefore
-  not the cause; look at the capture-to-dispatch path.
+- `syn_flood` was detected in the replay but not by the live detector on the Raspberry Pi 5. The cause was
+  Ethernet frame padding counted as TCP payload (a bare SYN is padded to 60 bytes), so `fwd_act_data_pkts`
+  was 40 instead of 0 and `syn_scan` never fired on a real capture. Fixed in `FlowRecord` (`_l4_payload`); a
+  pcap taken from a real NIC carries the same padding, a synthetic one does not, which is one more reason to
+  validate on a capture you did not write.
 
 ## 2. A capture you did not write (the number worth quoting)
 
@@ -110,7 +135,7 @@ aggregate number hides which attacks are missed.
 ## Caveats
 
 - Replay uses the engines' scores at the end of each flow; the live detector also dedups per
-  `(src_ip, attack_type)` and applies suppression rules, which are not simulated.
+  `(src_ip, attack_type, triggered rules)` and applies suppression rules, which are not simulated.
 - The Isolation Forest and LSTM see host features at the flow's expiry time, computed from the
   PCAP's own clock. Captures shorter than the host window (`HOST_WINDOW_SIZE`) give weaker host features.
 - Class labels are free text; the report groups by the `label` you provide.

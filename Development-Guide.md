@@ -38,7 +38,7 @@ python scripts/train_rf.py --data-dir /path/to/CIC-UNSW-NB15
 
 # 2–3. Isolation Forest + LSTM Autoencoder — no script: trained automatically
 #      by the unsupervised baseline subsystem while the detector runs
-#      (BASELINE_COLLECTION_ENABLED=true, see doc/unsupervised.md).
+#      (BASELINE_COLLECTION_ENABLED=true, see the ML Pipeline page).
 #      For a quick local start, generate synthetic demo models instead:
 python scripts/generate_demo_models.py --output-dir models
 
@@ -131,14 +131,14 @@ python scripts/pcap_replay.py captures/attack_sample.pcap --output results.json
 ## Code Quality
 
 ```bash
-# Lint
-flake8 src/ --max-line-length=120
+# Lint (rules in ruff.toml)
+ruff check src/ tests/
 
 # Security audit
 safety check -r requirements.txt
 
-# Rough CI equivalent (Jenkins runs flake8 and safety as advisory, `|| true`)
-flake8 src/ --max-line-length=120 && safety check -r requirements.txt && pytest tests/ -v --cov=src
+# Rough CI equivalent (Jenkins fails on ruff findings; safety is advisory, `|| true`)
+ruff check src/ tests/ && safety check -r requirements.txt && pytest tests/ -v --cov=src
 ```
 
 ## CI/CD Pipeline (Jenkins)
@@ -147,13 +147,13 @@ Defined in `Jenkinsfile`:
 
 1. **Checkout**
 2. **Build Image** — `docker build`, tagged `<build number>` on master or `<branch>-<build>` elsewhere
-3. **Code Quality** (parallel, advisory — both end in `|| true`):
-   - `flake8` lint (max-line-length 120)
-   - `safety` dependency audit
-4. **Run Tests** — `pytest tests/` inside the image with JUnit XML + coverage
+3. **Code Quality** (parallel):
+   - `ruff check src/ tests/` (blocking, rules in `ruff.toml`)
+   - `safety` dependency audit (advisory, ends in `|| true`)
+4. **Run Tests** — `pytest tests/` inside the image with JUnit XML + coverage (fails below 75 % total coverage)
 5. **SonarQube Analysis** — Static analysis push (project key `cnds`)
 6. **Claude PR review (advisory)** — pull requests only; posts a review on the Gitea PR, never fails the build
-7. **Push to Registry** — `192.168.1.147:5000/cnds:<build>` and `:latest`, only from `master` (or the legacy single-branch job)
+7. **Push to Registry** — `192.168.1.147:5000/cnds:<build>` (API/detector) and `cnds-dashboard:<build>`, each also as `:latest`, only from `master` (or the legacy single-branch job)
 
 The pipeline runs on the Jenkins agent labelled `agent-45`.
 
@@ -203,7 +203,7 @@ Note that the detector runs `python main.py` without `--api`, so `capture_stats`
 
 ```
 src/
-├── config.py                    70+ env vars, fail-fast validation
+├── config.py                    About 140 env vars, fail-fast validation
 ├── capture/
 │   ├── packet_capture.py        Scapy sniff + worker queue
 │   └── dispatcher.py            Fan-out to feature extractors
@@ -237,6 +237,9 @@ src/
 │   ├── threat_intel.py          AbuseIPDB / JA3 / MISP feeds
 │   └── dns_logger.py            DNS query capture
 ├── unsupervised/                Baseline collector, trigger, window trainer, drift
+├── monitoring/                  Input-feature drift monitor
+├── inventory/                   LAN asset inventory
+├── logwatch/                    Log-based rules (outside the ensemble)
 ├── mcp_server/                  Read-only MCP server (opt-in)
 ├── triage/                      Advisory triage agent (opt-in)
 ├── guardian/                    Auto-response module (opt-in, GUARDIAN_ENABLED=false by default)
@@ -245,7 +248,7 @@ src/
 │   └── telegram_listener.py     Inline Confirm/Undo via getUpdates long-poll
 └── api/
     ├── main.py                  FastAPI app + middleware
-    ├── models.py                ORM: Alert, Incident, User, SuppressionRule, MitigationAction, TriageAnnotation
+    ├── models.py                ORM: Alert, Incident, User, SuppressionRule, HostProfile, MitigationAction, TriageAnnotation
     ├── schemas.py               Pydantic request/response
     ├── database.py              Async session + auto-migration
     ├── auth.py                  JWT/RBAC
@@ -256,5 +259,9 @@ src/
         ├── predict.py
         ├── auth.py
         ├── baseline.py
+        ├── drift.py
+        ├── engines.py
+        ├── feedback.py
+        ├── assets.py
         └── websocket.py
 ```

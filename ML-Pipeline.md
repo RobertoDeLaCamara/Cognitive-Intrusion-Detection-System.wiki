@@ -83,7 +83,7 @@ Extracted by `src/features/payload_analyzer.py`. Per-flow numeric features from 
 
 - Files: `src/engines/ft_transformer_engine.py`, `src/models/ft_transformer.py`
 - Model: PyTorch FT-Transformer (Gorishniy et al., NeurIPS 2021), Optuna-tuned
-- Architecture: per-feature affine tokenizer → 3 Pre-LN encoder blocks → linear head; ~2.4M params
+- Architecture: per-feature affine tokenizer → 3 Pre-LN encoder blocks → linear head; ~1.6M params
 - Best config (from the ML-IDS Optuna sweep; not verifiable here: the checkpoint is gitignored, and the tracked `models/unified/unified_metadata.json` records `d_token=128` with test F1 macro 0.5446, i.e. the untuned default): `d_token=256, n_blocks=3, n_heads=8, ff_factor=2.0, dropout=0.0985, class_weight='sqrt_inverse'`
 - Features: 76 CICFlowMeter flow features
 - 10 output classes (UNSW-NB15): Benign, Analysis, Backdoor, DoS, Exploits, Fuzzers, Generic, Reconnaissance, Shellcode, Worms
@@ -127,13 +127,16 @@ Extracted by `src/features/payload_analyzer.py`. Per-flow numeric features from 
 | Rule | Condition | Default Threshold |
 |------|-----------|-------------------|
 | `icmp_flood` | Forward ICMP packets in the flow | > 50 (`ICMP_FLOOD_THRESHOLD`) |
-| `syn_scan` | SYN flag count (with < 5 forward packets) | > 20 (`PORT_SCAN_THRESHOLD`) |
+| `syn_scan` | SYN flag count (with fewer than 5 forward packets that carry data) | > 20 (`PORT_SCAN_THRESHOLD`) |
+| `port_scan` | Distinct destination ports of one target started by one source (TCP SYN) within a window | >= 15 within 60 s (`HOST_SCAN_PORTS`, `HOST_SCAN_WINDOW_SECS`) |
+| `brute_force` | Distinct TCP connections from one source to one watched service port within a window | >= 15 within 60 s (`HOST_BRUTE_CONNS`, `HOST_BRUTE_WINDOW_SECS`, ports in `HOST_BRUTE_PORTS`) |
+| `dns_burst` | Distinct query names under one parent domain from one source to one resolver within a window | >= 40 within 10 s (`HOST_DNS_QNAMES`, `HOST_DNS_WINDOW_SECS`) |
 | `large_payload` | Largest forward packet (bytes) | > 10 000 (`LARGE_PAYLOAD_BYTES`) |
 | `asymmetric_upload` | Fwd/bwd byte ratio (> 10 forward packets) | > 50 (fixed) |
 | `payload:*` | 6 regex signatures (SQLi, XSS, command injection, path traversal, Log4j, Shellshock) | — |
 | `malicious_ja3` | JA3 hash in the known-bad list | — |
 
-Payload regex rules are skipped on encrypted or compressed payloads (TLS record header, or at least 256 bytes with entropy of 7.0 bits/byte or more). `CRITICAL_RULES` defaults to the six `payload:*` rules, `malicious_ja3` and `syn_scan`.
+Payload regex rules are skipped on encrypted or compressed payloads (TLS record header, or at least 256 bytes with entropy of 7.0 bits/byte or more). SSH flows are skipped too (either end on port 22, or an `SSH-` version banner seen in the flow): interactive SSH packets are encrypted but too short for the entropy check, and chance matches in them raised `CRITICAL_RULES` alerts on plain SSH sessions. `CRITICAL_RULES` defaults to the six `payload:*` rules, `malicious_ja3`, `syn_scan`, `port_scan` and `brute_force`.
 
 ---
 
@@ -214,7 +217,7 @@ Or rely on MLflow auto-load by setting `MLFLOW_TRACKING_URI` and the S3
 credentials. Validate end-to-end with:
 
 ```bash
-python scripts/smoke_test_ft_unified.py --device cpu       # F1 macro on test split
+python scripts/smoke_test_ft_unified.py --device cpu --data-dir /path/to/CIC-UNSW-NB15   # F1 macro on test split
 pytest tests/test_ft_transformer_engine.py -v              # 7 tests; skipped without torch and the checkpoint
 ```
 
@@ -242,6 +245,8 @@ The trigger needs all four of `BASELINE_MIN_VECTORS` (50000), `BASELINE_MIN_SRC_
 `BASELINE_MIN_ELAPSED_SECS` (1800) and `BASELINE_MIN_PORT_ENTROPY` (2.5); these are defaults, so
 lower them on a small network (a home LAN never reaches 20 distinct source IPs). Watch progress with
 `docker logs cnds-detector 2>&1 | grep baseline_progress` (logged every 30 s, with or without `--api`).
+Traffic you generate on purpose (cnds-red-team, your own scanners) must not become "normal": list those
+hosts in `BASELINE_EXCLUDE_SOURCES` and their flows skip the training window (still scored, still alerting).
 See [Unsupervised Baseline Training](https://github.com/RobertoDeLaCamara/Cognitive-Intrusion-Detection-System/blob/master/doc/unsupervised.md).
 
 ```bash
@@ -270,7 +275,7 @@ Replays a `.pcap` file through the full detection pipeline without live capture.
 
 ## Attack → MITRE ATT&CK Mapping
 
-14 attack labels + 11 rule triggers are mapped to ATT&CK techniques (deduplicated by technique ID). The full tables are in [MITRE ATT&CK Mapping](MITRE-ATT&CK-Mapping.md); a sample:
+14 attack labels + 14 rule triggers are mapped to ATT&CK techniques (deduplicated by technique ID). The full tables are in [MITRE ATT&CK Mapping](MITRE-ATT&CK-Mapping.md); a sample:
 
 | Attack / Rule | Technique ID | Name | Tactic |
 |--------------|-------------|------|--------|
@@ -283,6 +288,9 @@ Replays a `.pcap` file through the full detection pipeline without live capture.
 | Infiltration | T1041, T1071 | Exfiltration Over C2 Channel, Application Layer Protocol | Exfiltration, C2 |
 | Bot | T1071 | Application Layer Protocol | Command and Control |
 | `syn_scan` rule | T1046 | Network Service Scanning | Discovery |
+| `port_scan` rule | T1046 | Network Service Scanning | Discovery |
+| `brute_force` rule | T1110 | Brute Force | Credential Access |
+| `dns_burst` rule | T1071.004, T1048 | Application Layer Protocol: DNS, Exfiltration Over Alternative Protocol | C2, Exfiltration |
 | `malicious_ja3` rule | T1071, T1573 | Application Layer Protocol, Encrypted Channel | Command and Control |
 | `payload:sql_injection` rule | T1190 | Exploit Public-Facing Application | Initial Access |
 | `payload:command_injection` rule | T1059 | Command and Scripting Interpreter | Execution |

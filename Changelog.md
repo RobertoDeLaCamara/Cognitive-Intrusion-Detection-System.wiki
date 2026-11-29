@@ -4,14 +4,20 @@
 
 ## [Unreleased]
 
+## [2.0.0-rc.2] - 2026-11-06
+
+Second pre-release. **Upgrade note:** this release adds Alembic migration `b9c0d1e2f3a4` (`suppression_rules.src_port`): recreate `api` (it applies the migration) before the detector. The Ethernet-padding fix changes flow features, so the live baseline drifts until it retrains (hourly by default). Fixes #91 (live detector silent on a raw-socket SYN flood).
+
 ### Changed
 - Baseline LSTM score no longer saturates at 1.0. `lstm_score` was `min(error / threshold, 1)`, so every window above the p99 validation threshold scored exactly 1.0. It is now `r / (1 + r)` with `r = error / threshold`: 0.5 at the threshold, 0.67 at 2x, 0.91 at 10x, never reaching 1.0. The score scale shifts (below the threshold it is lower than before), so `ENSEMBLE_THRESHOLD` and `WEIGHT_BASELINE` tuned against the old mapping need re-checking with `scripts/eval_baseline.py`. No model retrain is needed.
 
 ### Added
+- **Suppression rules can match the source port (`src_port`).** A rule limited by `dst_port` only covers the client→service direction; the replies of a service (e.g. the Synology Squid proxy `.89:3128` answering `.189`, or raspi-189 answering the blackbox-exporter probes) go to an ephemeral destination port and slipped through, so HTML in those replies kept firing critical `payload:xss` alerts (supervised engine: benign). `suppression_rules.src_port` (Alembic `b9c0d1e2f3a4`, nullable) lets a rule say `src_ip` + `src_port` → `dst_ip`; it counts as a port for the narrow-rule test, so it may last up to 365 days. API `POST /api/suppression-rules` accepts `src_port`; the detector writer and `/api/predict` both match it. **Deploy order:** recreate `api` (applies the migration) before the detector.
 - **Recall per attack class from a PCAP replay.** `scripts/pcap_replay.py` scores flows by the packets' capture time as they time out, attributes payload hits to their own flow, matches ground truth per flow (`--labels`, either direction) or per attacker and time window (`--attacks`, new), and reports recall per class, the benign false-positive rate, the rules that fired and a threshold sweep (`--report report.md`). The old replay accumulated payload hits per source host, so every later flow of an attacker looked like the attack. New `scripts/make_labelled_pcap.py` builds a synthetic labelled suite (benign background plus port scan, SYN flood, SQL injection, XSS, SSH brute force, DNS burst); method, limits and the current result are in `doc/evaluation.md` (wiki: Evaluation).
 - `FlowExtractor.process_packet`, `FlowExtractor.collect_expired` and `HostExtractor.process_packet` / `extract_features` accept an optional capture time (default: wall clock, so live capture is unchanged).
 
 ### Fixed
+- **Ethernet frame padding was counted as application data, so `syn_scan` could never fire on a live capture.** The NIC pads frames shorter than 60 bytes (every bare SYN, ACK or RST) and Scapy shows the padding as a trailing `Padding` layer; `FlowRecord.add_packet` took `bytes(tcp.payload)` and counted the six zero bytes as a data packet. A 40-SYN flood therefore had `fwd_act_data_pkts = 40` instead of 0, the rule's `< 5` clause failed, and the live detector stayed silent although the same traffic in a pcap without padding (or in a unit test) was flagged. The padding is now stripped (`_l4_payload`), for TCP and UDP. Found by running the real capture path (sniff, packet queue, dispatcher, pipeline) on the Raspberry Pi while a raw-socket SYN flood was sent from another host: the flow reached `on_flow_complete` with 40 SYNs and no alert. **Side effect to expect:** every flow with bare ACK/SYN/RST packets changes in `fwd_act_data_pkts` and in the payload features (entropy, sizes) the supervised model sees, and the live baseline was trained on the old values, so its drift score and alert volume can move until it retrains (hourly at the default trigger).
 - Docs showed `pcap_replay.py` flags that do not exist (`--pcap`, `--output-features`, `--model-path`, `--ground-truth`); corrected, and the output format in `doc/digital-twin-sandbox.md` matches the new script.
 
 ## [2.0.0-rc.1] - 2026-11-04
